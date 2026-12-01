@@ -14,9 +14,34 @@ You need Docker with the Compose plugin.
 ```
 git clone git@github.com:KristenPire/NoteApp.git notesapp
 cd notesapp
-# Configure JWT_SECRET, COMMENT_KEY and EXPORT_HMAC_KEY in .env (see below).
-docker compose up
 ```
+
+For a fresh checkout with a new database, create the required secrets once:
+
+```bash
+python3 - <<'PY'
+import base64
+import os
+import secrets
+
+values = {
+    name: secrets.token_hex(32)
+    for name in ("POSTGRES_PASSWORD", "SECRET_KEY", "JWT_SECRET")
+}
+values.update({
+    name: base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    for name in ("COMMENT_KEY", "EXPORT_HMAC_KEY")
+})
+fd = os.open(".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as env:
+    env.writelines(f"{name}={value}\n" for name, value in values.items())
+PY
+docker compose up -d --build
+```
+
+The generator refuses to overwrite an existing `.env`. Keep existing keys when
+updating a checkout; changing the comment key prevents decryption of existing
+comments. `.env` is ignored by Git and should remain private.
 
 The first start builds the image, launches PostgreSQL, and loads the seed data
 automatically. When it is ready, open:
@@ -42,6 +67,30 @@ e.g. `bob` / `bobpw`.)
 - PostgreSQL 15
 - Docker Compose (`web` and `db` services)
 
+## Runtime secrets and permissions
+
+Compose requires all five keys in `.env`. PostgreSQL initializes its password
+only for a new database: for an existing volume, use `docker compose exec db
+psql -U notesapp -d notesapp`, run `\password notesapp`, and update
+`POSTGRES_PASSWORD` in `.env` to match. Recreate both services with
+`docker compose up -d --build --force-recreate db web`. Rotating `SECRET_KEY`
+invalidates login sessions; sign in again. Preserve `COMMENT_KEY` to retain
+access to stored comments and `EXPORT_HMAC_KEY` to verify existing exports.
+
+The web process runs as `notesapp` (UID/GID 10001), with a dedicated log directory
+and file using modes 0750 and 0640. The image no longer creates credential files
+or sample user backups, and the web service has no host-project or Docker-socket
+mounts. Check the running container:
+
+```bash
+docker compose exec web id
+docker compose exec web stat -c '%a %U:%G %n' /var/log/notesapp /var/log/notesapp/app.log
+docker compose exec web sh -c 'test ! -e /host && test ! -e /var/run/docker.sock && test ! -e /app/config.env && test ! -e /app/backups/users_backup.sql'
+```
+
+Source changes require rebuilding the image. Regression tests run from `/app`
+inside the container and do not depend on a `/host` mount.
+
 ## Injection fixes (class 9)
 
 Login binds the username with a SQL parameter and verifies the password separately
@@ -64,7 +113,8 @@ the app is served on another port. No cookie files are created.
 
 ## JWT signing key
 
-Generate a key once and add the resulting line to the project-root `.env`:
+The fresh-checkout generator above creates this key. To generate a replacement,
+add the resulting line to the project-root `.env`:
 
 ```
 python3 -c 'import secrets; print("JWT_SECRET=" + secrets.token_hex(32))'
@@ -81,7 +131,8 @@ token. Existing session cookies use the separate `SECRET_KEY`.
 
 ## Encrypted grade comments (lab 3)
 
-Add `COMMENT_KEY=<Base64 AES-256 key>` to the project-root `.env`.
+The fresh-checkout generator creates `COMMENT_KEY` in the project-root `.env`.
+For manual setup, add `COMMENT_KEY=<Base64 AES-256 key>`.
 After installing the lab 3 dependencies, generate the key once with:
 
 ```
@@ -115,8 +166,9 @@ authentication failures. Other teaching vulnerabilities remain part of the lab.
 
 ## Signed grades exports (HMAC-SHA256)
 
-Add `EXPORT_HMAC_KEY=<Base64 32-byte random key>` to the project-root `.env`.
-Generate a new key once with the Python standard library:
+The fresh-checkout generator creates `EXPORT_HMAC_KEY` in the project-root `.env`.
+For manual setup, add `EXPORT_HMAC_KEY=<Base64 32-byte random key>`. Generate a
+new key once with the Python standard library:
 
 ```
 python3 -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())'
