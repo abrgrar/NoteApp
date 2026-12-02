@@ -67,6 +67,21 @@ e.g. `bob` / `bobpw`.)
 - PostgreSQL 15
 - Docker Compose (`web` and `db` services)
 
+## Login rate limiting
+
+Login tracks failed attempts independently per IP address and per account name in
+a rolling 60-second window. Five failed checks for one account or 20 for one IP
+cause the **next** login to return HTTP 429 before checking its password. The
+response includes the remaining seconds in `Retry-After`. The app records
+`login blocked` in its log. Blocked requests do not extend the wait.
+The single Web container clears only the login counters on startup so the class
+can restart the exercise with `docker compose restart web`.
+
+Direct HTTP uses the connection's peer address. The HTTPS Compose override enables
+`TRUST_LOGIN_PROXY=1` only with the web port unpublished; Nginx overwrites
+`X-Forwarded-For` with the client address. Leave this option disabled when the web
+service is directly reachable.
+
 ## Runtime secrets and permissions
 
 Compose requires all five keys in `.env`. PostgreSQL initializes its password

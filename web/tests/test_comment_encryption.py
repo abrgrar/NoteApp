@@ -17,6 +17,7 @@ from psycopg2 import sql
 
 import app as notes_app
 import comment_crypto
+import login_limits
 import migrate_comments
 from comment_crypto import decrypt_comment, encrypt_comment
 from export_integrity import TRAILER_PREFIX, verify_export
@@ -59,7 +60,7 @@ class CryptoTests(unittest.TestCase):
                     decrypt_comment(value)
 
 
-class ApplicationTests(unittest.TestCase):
+class DatabaseTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.real_get_db = staticmethod(notes_app.get_db)
@@ -91,6 +92,7 @@ class ApplicationTests(unittest.TestCase):
                         grade NUMERIC(4,1), comment TEXT
                     );
                 """)
+            login_limits.ensure_schema(conn)
         finally:
             conn.close()
 
@@ -122,7 +124,7 @@ class ApplicationTests(unittest.TestCase):
         previous_testing = notes_app.app.testing
         notes_app.app.testing = True
         self.addCleanup(setattr, notes_app.app, "testing", previous_testing)
-        self.execute("TRUNCATE notes, classes, users RESTART IDENTITY CASCADE")
+        self.execute("TRUNCATE login_rate_limits, notes, classes, users RESTART IDENTITY CASCADE")
         self.execute("""
             INSERT INTO users (id, username, password, role) VALUES
                 (1, 'admin', 'admin123', 'admin'),
@@ -166,6 +168,8 @@ class ApplicationTests(unittest.TestCase):
             token = session.setdefault("csrf", "comment-tests-csrf-token")
         return client.post(path, data={**data, "csrf_token": token})
 
+
+class ApplicationTests(DatabaseTestCase):
     def test_login_sql_injection_payloads_do_not_authenticate(self):
         # UNION supplies an attacker-chosen stored password, so this also catches
         # concatenation when the password is checked separately with Argon2.

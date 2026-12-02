@@ -29,6 +29,11 @@ class PasswordStorageTests(unittest.TestCase):
         self.addCleanup(config_patch.stop)
         self.connection = MagicMock()
         self.cursor = self.connection.cursor.return_value
+        # This suite inspects password queries. Lockout SQL runs in the PostgreSQL tests.
+        for name in ("lock_attempt", "record_failure"):
+            limiter = patch.object(notes_app.login_limits, name, return_value=0)
+            limiter.start()
+            self.addCleanup(limiter.stop)
         db_patch = patch.object(notes_app, "get_db", return_value=self.connection)
         self.get_db = db_patch.start()
         self.addCleanup(db_patch.stop)

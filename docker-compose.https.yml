@@ -1,5 +1,7 @@
 services:
   web:
+    environment:
+      TRUST_LOGIN_PROXY: "1"
     # Compose MERGES ports across files, so clear the base 8080 explicitly -
     # otherwise the app stays reachable over plain HTTP and the fix is pointless.
     ports: !reset []

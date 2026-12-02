@@ -131,9 +131,12 @@ class CSRFTests(unittest.TestCase):
         self.get_db.assert_not_called()
 
     def test_login_remains_available_without_a_csrf_token(self):
-        response = notes_app.app.test_client().post("/login", data={
-            "username": "unknown-user", "password": "incorrect-password",
-        })
+        with patch.object(notes_app.login_limits, "lock_attempt", return_value=0), patch.object(
+            notes_app.login_limits, "record_failure", return_value=0
+        ):
+            response = notes_app.app.test_client().post("/login", data={
+                "username": "unknown-user", "password": "incorrect-password",
+            })
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Invalid credentials", response.data)
         self.get_db.assert_called_once()

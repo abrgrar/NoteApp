@@ -22,4 +22,4 @@ USER notesapp:notesapp
 
 EXPOSE 5000
 
-CMD ["sh", "-c", "python migrate_comments.py && exec python app.py"]
+CMD ["sh", "-c", "python login_limits.py --reset-for-lab && python migrate_comments.py && exec python app.py"]

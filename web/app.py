@@ -13,6 +13,7 @@ import base64
 import hashlib
 import subprocess
 import secrets
+from contextlib import closing
 
 import psycopg2
 import psycopg2.extras
@@ -23,6 +24,8 @@ from flask import (
     render_template, Request, Response, jsonify, abort,
 )
 
+import login_limits
+from login_client_ip import login_client_ip
 from comment_crypto import encrypt_comment, decrypt_comment
 from export_integrity import decode_hmac_key, sign_export, verify_export
 
@@ -70,6 +73,7 @@ app = Flask(__name__)
 ph = PasswordHasher()
 app.request_class = NotesRequest
 app.secret_key = SECRET_KEY
+app.config["TRUST_LOGIN_PROXY"] = os.environ.get("TRUST_LOGIN_PROXY") == "1"
 
 # Defence in depth: the browser keeps the session cookie off most cross-site POSTs.
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
@@ -201,58 +205,67 @@ def index():
     return redirect(url_for("login"))
 
 
+def authenticate_password(cur, username, password):
+    if "\x00" in username:  # PostgreSQL text columns cannot contain NUL.
+        return None
+    cur.execute("SELECT id, username, role, password FROM users WHERE username = %s",
+                (username,))
+    user = cur.fetchone()
+    if not user:
+        return None
+    stored = user["password"]
+    if is_argon2_hash(stored):
+        try:
+            ph.verify(stored, password)
+        except (VerificationError, InvalidHash):
+            return None
+    elif stored == password:
+        cur.execute("UPDATE users SET password = %s WHERE id = %s",
+                    (ph.hash(password), user["id"]))
+        log(f"upgraded {user['username']} to argon2")
+    else:
+        return None
+    return user
+
+
+def check_login(ip, username, password):
+    # Hold both counter locks until the password check and its outcome commit.
+    with closing(get_db()) as conn:
+        conn.autocommit = False
+        with conn:
+            cur = conn.cursor()
+            retry_after = login_limits.lock_attempt(cur, ip, username)
+            if retry_after:
+                return None, retry_after
+            user = authenticate_password(cur, username, password)
+            if user:
+                return user, 0
+            return None, login_limits.record_failure(cur, ip, username)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    error = None
-    if request.method == "POST":
-        username = request.form.get("username", "")
-        password = request.form.get("password", "")
-        # Bind the username as data; verify Argon2/legacy passwords below.
-        query = "SELECT id, username, role, password FROM users WHERE username = %s"
-        conn = get_db()
-        cur = conn.cursor()
-        authenticated = False
-        try:
-            try:
-                cur.execute(query, (username,))
-                row = cur.fetchone()
-            except psycopg2.Error:
-                error = "Unable to sign in. Please try again."
-                log("login database query failed")
-                row = None
-            if row:
-                stored = row["password"]
-                if is_argon2_hash(stored):
-                    try:
-                        ph.verify(stored, password)
-                        authenticated = True
-                    except (VerificationError, InvalidHash):
-                        authenticated = False
-                elif stored == password:
-                    # Upgrade a legacy account only after a successful login.
-                    new_hash = ph.hash(password)
-                    cur.execute(
-                        "UPDATE users SET password = %s WHERE id = %s",
-                        (new_hash, row["id"]),
-                    )
-                    authenticated = True
-                    log(f"upgraded {row['username']} to argon2")
-        finally:
-            conn.close()
-        if authenticated:
-            session["user_id"] = row["id"]
-            session["username"] = row["username"]
-            session["role"] = row["role"]
-            # Issue an HS256 JWT the dashboard uses to call the API.
-            session["token"] = make_jwt({
-                "user_id": row["id"], "username": row["username"], "role": row["role"],
-            })
-            log(f"login success user={row['username']} role={row['role']}")
-            return redirect(url_for("index"))
-        if not error:
-            error = "Invalid credentials."
+    if request.method != "POST":
+        return render_template("login.html")
+    username = request.form.get("username", "")
+    password = request.form.get("password", "")
+    try:
+        user, retry_after = check_login(login_client_ip(), username, password)
+    except psycopg2.Error:
+        log("login database query failed")
+        return render_template("login.html", error="Unable to sign in. Please try again.")
+    if retry_after:
+        log(f"login blocked username={username!r} retry_after={retry_after}")
+        message = f"Too many failed sign-in attempts. Try again in {retry_after} seconds."
+        return render_template("login.html", error=message), 429, {"Retry-After": str(retry_after)}
+    if not user:
         log(f"login failure username={username!r}")
-    return render_template("login.html", error=error)
+        return render_template("login.html", error="Invalid credentials.")
+    identity = {"user_id": user["id"], "username": user["username"], "role": user["role"]}
+    session.update(identity)
+    session["token"] = make_jwt(identity)
+    log(f"login success user={user['username']} role={user['role']}")
+    return redirect(url_for("index"))
 
 
 @app.route("/logout")
