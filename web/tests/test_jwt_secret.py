@@ -35,19 +35,20 @@ class JWTSecretTests(unittest.TestCase):
         )
 
     def test_startup_rejects_missing_or_short_keys(self):
-        for secret in (None, "", "s3cr3t", "x" * 31):
+        for secret in (None, "", "short-test-key", "x" * 31):
             with self.subTest(length=None if secret is None else len(secret)):
                 result = self.import_app(secret)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("JWT_SECRET must contain at least 32 bytes", result.stderr)
+                expected = "KeyError: 'JWT_SECRET'" if secret is None else "JWT_SECRET must contain at least 32 bytes"
+                self.assertIn(expected, result.stderr)
 
     def test_startup_accepts_a_32_byte_key(self):
         result = self.import_app("x" * 32)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rotated_key_rejects_old_or_unrelated_hs256_signatures(self):
-        for signing_secret in ("s3cr3t", "another-jwt-secret-for-tests-" + "b" * 32):
-            with self.subTest(old_weak_key=signing_secret == "s3cr3t"):
+        for signing_secret in ("short-test-key", "another-jwt-secret-for-tests-" + "b" * 32):
+            with self.subTest(key_length=len(signing_secret)):
                 with patch.object(notes_app, "JWT_SECRET", signing_secret):
                     token = notes_app.make_jwt(PAYLOAD)
                 with patch.object(notes_app, "JWT_SECRET", NEW_SECRET):

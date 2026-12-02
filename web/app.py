@@ -32,7 +32,7 @@ DB_HOST = os.environ.get("DB_HOST", "db")
 DB_NAME = os.environ.get("DB_NAME", "notesapp")
 DB_USER = os.environ.get("DB_USER", "notesapp")
 DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
-JWT_SECRET = os.environ.get("JWT_SECRET", "")
+JWT_SECRET = os.environ["JWT_SECRET"]
 if len(JWT_SECRET.encode("utf-8")) < 32:
     raise ValueError("JWT_SECRET must contain at least 32 bytes")
 SECRET_KEY = os.environ["SECRET_KEY"]

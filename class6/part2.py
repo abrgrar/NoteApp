@@ -11,7 +11,8 @@ def encode(data):
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
-JWT_SECRET = b"s3cr3t"
+# Synthetic key for the historical demonstration, unrelated to the app's keys.
+JWT_SECRET = b"class6-example-only"
 header = {"alg": "hs256", "typ": "JWT"}
 payload = {"user_id": 2, "username": "prof.turing", "role": "teacher"}
 
